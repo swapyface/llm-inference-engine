@@ -7,11 +7,45 @@ rather than delegating the model loop to a hosted service.
 
 [![Inference CI](https://github.com/swapyface/llm-inference-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/swapyface/llm-inference-engine/actions/workflows/ci.yml)
 
-The initial implementation uses small, randomly initialized float32 weights and
+The engine uses small, randomly initialized float32 weights and
 synthetic token IDs. It is not a pretrained language model or production server.
 No model downloads or API calls are required.
 
-## Quick start
+## Quick start — HTTP service
+
+Python 3.11+; no external model, API key or GPU required.
+
+```bash
+python -m pip install '.[serve]'
+llm-inference-serve
+```
+
+In another terminal:
+
+```bash
+curl -s http://127.0.0.1:8000/v1/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":[1,2,3],"max_new_tokens":4}'
+curl -N http://127.0.0.1:8000/v1/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":[1,2,3],"max_new_tokens":4,"stream":true}'
+curl -s http://127.0.0.1:8000/metrics
+```
+
+Token IDs are synthetic integers, not natural-language prompts. The HTTP
+service binds to loopback by default and is for local trusted clients only.
+Prefix reuse is disabled by default at the serving boundary.
+
+### CPU container
+
+```bash
+docker build -t llm-inference-engine:local .
+docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8000:8000 llm-inference-engine:local
+```
+
+See [serving API and operational boundaries](docs/serving.md).
+
+## Reproduce benchmarks
 
 Python 3.11+.
 
@@ -22,6 +56,7 @@ llm-inference-kv-bench --backend numpy --output results/kv.json
 llm-inference-scheduler-bench --backend numpy --output results/scheduler.json
 llm-inference-page-bench --backend numpy --output results/page.json
 llm-inference-load-bench --backend numpy --output results/load.json
+python -m pip install '.[serve,test]'
 python -m unittest discover -s tests -v
 ```
 
@@ -101,6 +136,21 @@ The regression CLI compares matched reports and fails on configurable
 throughput, latency and rejection changes. Wall-clock timings are not gated
 on shared CI runners.
 
+## Selected measured CPU results
+
+| Experiment | Workload | Observation |
+|---|---|---|
+| KV cache | 96 prompt / 16 output tokens | 8.39x median paired speedup |
+| Continuous batching | Staggered logical arrivals | 1.54x serial throughput |
+| Paged prefix cache | Shared 32-token prefix | 1.30x contiguous throughput; 18.2% lower peak active KV occupancy |
+| Open-loop overload | 1,000 offered requests/s | 53/72 completed vs 45/72 contiguous |
+
+These are separate synthetic CPU experiments with different workloads and
+cannot be combined into one end-to-end speedup. The paged pool preallocates
+its budget; lower active occupancy is not lower total allocated memory.
+Overload acceptance and output mix differ by mode. See raw reference reports
+and experiment protocols below.
+
 ## Technical design
 
 ```mermaid
@@ -129,11 +179,10 @@ See [architecture](docs/architecture.md), [baseline findings](docs/baseline-resu
 [scheduling experiment](docs/scheduler-results.md),
 [paged-cache experiment](docs/page-cache-results.md),
 [wall-clock load experiment](docs/load-results.md),
-and [engineering roadmap](docs/roadmap.md).
+[serving API](docs/serving.md),
+and [engineering roadmap](docs/roadmap.md). See also [changelog](CHANGELOG.md).
 
 ## Limitations
 
-Current measurements use small-scale, untrained models and in-process logical or wall-clock arrivals. No tokenizer,
-serving endpoint, or quantization
-is implemented yet. Parameter and KV payload bytes are not peak runtime memory.
+Current measurements use small-scale, untrained models and in-process logical or wall-clock arrivals. No tokenizer, pretrained checkpoint, distributed execution, quantization, fused GPU kernel, or production security layer is implemented. Parameter and KV payload bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.

@@ -70,8 +70,8 @@ then gathers each layer's populated KV prefix into padded scratch tensors.
 A row-specific mask prevents attention to padding. Cached positions advance
 only after all layers succeed. This is a correctness-first implementation:
 scratch allocation and copies are not counted in persistent KV payload, and
-this original contiguous path has no paged allocator. Neither path has chunked
-prefill, async serving or a GPU benchmark.
+this original contiguous path has no paged allocator. Neither model path has chunked
+prefill or a GPU benchmark. The asynchronous HTTP layer is described below.
 
 ## Paged cache and prefix ownership
 
@@ -127,3 +127,37 @@ Independent SDPA validation compares identical seeded model mathematics using
 the PyTorch library attention primitive. The opt-in regression comparator
 requires matching hardware/runtime/configuration, workload and semantic hashes;
 timing thresholds are not CI pass criteria on shared runners.
+
+## HTTP serving boundary
+
+```mermaid
+flowchart LR
+    C[Local client] --> H[FastAPI JSON / SSE]
+    H --> V[Body and context validation]
+    V --> Q[Bounded live request registry]
+    Q <--> S[Single scheduler worker]
+    S --> P[Prefill and ragged decode]
+    P <--> K[Contiguous or paged KV pool]
+    P --> R[Token snapshots]
+    R --> H
+    H --> C
+    S --> M[Counters and latency histograms]
+    M --> E[Metrics endpoint]
+```
+
+All scheduler accesses are serialized via a condition. Async HTTP handlers
+offload blocking operations to threads, and a single background worker owns
+iteration scheduling and model execution. The worker releases the lock
+between steps, allowing cancellation and admission. Completed snapshots
+are removed from the scheduler immediately and retained only while a client
+can consume them; terminal records expire after a bounded retention period.
+Slow or disconnected readers cannot cause unbounded output buffering: each
+request retains at most its validated token budget; live request count and
+queue are bounded. JSON and SSE share the same engine and lifecycle.
+
+Timeout, cancellation and shutdown are cooperative between model iterations,
+not hard preemption. The process has no authenticated user identities, TLS,
+tenant isolation or persistent storage. Prefix reuse is disabled by default
+for serving. A deployment must provide authentication, TLS, rate limits,
+network isolation and independent pools per trust domain before untrusted use.
+The image runs non-root; local clients should publish only loopback.
