@@ -10,7 +10,7 @@
   a fixed cache budget.
 - Benchmarking (v0.5, implemented): controlled workloads, latency distributions, throughput and
   memory accounting; independent comparison against an established reference.
-- Serving: streaming interface, metrics, correctness/regression gates,
+- Serving (v1.0, implemented): streaming interface, metrics, correctness/regression gates,
   installable package and documented experimental findings.
 
 Performance targets are measured rather than assumed. GPU runs, downloaded

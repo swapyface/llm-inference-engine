@@ -1,4 +1,4 @@
-name: Inference correctness and paired benchmarks
+name: Inference correctness, benchmarks and serving
 on:
   push:
   pull_request:
@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - name: Install package and CPU PyTorch
         run: |
-          python -m pip install .
+          python -m pip install '.[serve,test]'
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.5,<3"
           python -c "import torch; print(torch.__version__)"
       - name: Run correctness tests
@@ -91,9 +91,29 @@ jobs:
           print("Open-loop load accounting and serial reference hashes matched.")
           PY5
           llm-inference-regression results/load-numpy.json results/load-numpy.json --output results/regression-smoke.json
+      - name: Test live HTTP server on both CPU backends
+        run: |
+          for backend in numpy torch; do
+            llm-inference-serve --backend "$backend" --port 18765 > "results/server-$backend.log" 2>&1 &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+            python scripts/smoke_http.py --base http://127.0.0.1:18765
+            kill "$server"
+            wait "$server" || true
+            trap - EXIT
+          done
+      - name: Build and smoke-test CPU container
+        run: |
+          docker build --tag llm-inference-engine:ci .
+          docker run --detach --name inference-ci --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --publish 127.0.0.1:18080:8000 llm-inference-engine:ci
+          trap 'docker logs inference-ci || true; docker rm -f inference-ci || true' EXIT
+          python scripts/smoke_http.py --base http://127.0.0.1:18080
+          docker inspect --format '{{.Config.User}}' inference-ci | grep -x 10001
       - uses: actions/upload-artifact@v4
         with:
           name: inference-cpu
-          path: results/*.json
+          path: |
+            results/*.json
+            results/*.log
           if-no-files-found: error
           retention-days: 14
