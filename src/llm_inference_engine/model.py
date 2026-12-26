@@ -4,7 +4,7 @@ import hashlib
 
 import numpy as np
 
-from .cache import KVCache
+from .cache import KVCache, validate_decode_batch
 
 
 @dataclass(frozen=True)
@@ -168,4 +168,36 @@ class NumpyDecoder:
             x = x + gelu(a @ w[f"{i}_mlp_in"]) @ w[f"{i}_mlp_out"]
         logits = layer_norm(x, w["final_scale"], w["final_bias"]) @ w["lm_head"]
         cache._commit(end)
+        return logits
+
+    def decode_batch(self, token_ids, caches):
+        """One batched decode step over independent, possibly ragged sessions."""
+        ids = normalize_ids(token_ids, self.config)
+        caches, positions = validate_decode_batch(self, ids, caches, self.device)
+        b = len(caches)
+        h, n = self.config.hidden_size, self.config.heads
+        end = max(positions) + 1
+        w = self.weights
+        x = w["token"][ids] + w["position"][positions, None, :]
+        mask = np.arange(end)[None, None, None, :] > np.asarray(positions)[:, None, None, None]
+        for i in range(self.config.layers):
+            a = layer_norm(x, w[f"{i}_attention_scale"], w[f"{i}_attention_bias"])
+            q, k, v = np.split(a @ w[f"{i}_qkv"], 3, axis=-1)
+            q, k, v = (z.reshape(b, 1, n, h//n).transpose(0, 2, 1, 3) for z in (q, k, v))
+            keys = np.zeros((b, n, end, h//n), np.float32)
+            values = np.zeros_like(keys)
+            for row, (cache, pos) in enumerate(zip(caches, positions)):
+                ck, cv = cache._layers[i]
+                ck[0, :, pos:pos+1] = k[row]
+                cv[0, :, pos:pos+1] = v[row]
+                keys[row, :, :pos+1] = ck[0, :, :pos+1]
+                values[row, :, :pos+1] = cv[0, :, :pos+1]
+            scores = (q @ keys.swapaxes(-1, -2)) * np.float32((h//n)**-0.5)
+            attended = (softmax(np.where(mask, -np.inf, scores)) @ values).transpose(0, 2, 1, 3).reshape(b, 1, h)
+            x = x + attended @ w[f"{i}_attention_out"]
+            a = layer_norm(x, w[f"{i}_mlp_scale"], w[f"{i}_mlp_bias"])
+            x = x + gelu(a @ w[f"{i}_mlp_in"]) @ w[f"{i}_mlp_out"]
+        logits = layer_norm(x, w["final_scale"], w["final_bias"]) @ w["lm_head"]
+        for cache, pos in zip(caches, positions):
+            cache._commit(pos + 1)
         return logits

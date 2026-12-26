@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .model import ModelConfig, checked_weights, normalize_ids
-from .cache import KVCache
+from .cache import KVCache, validate_decode_batch
 
 
 class TorchDecoder(nn.Module):
@@ -101,4 +101,41 @@ class TorchDecoder(nn.Module):
             x = x + F.gelu(a @ get(i, "mlp_in"), approximate="tanh") @ get(i, "mlp_out")
         logits = F.layer_norm(x, (h,), self.final_scale, self.final_bias, 1e-5) @ self.lm_head
         cache._commit(end)
+        return logits
+
+    @torch.inference_mode()
+    def decode_batch(self, token_ids, caches):
+        if self.token.dtype != torch.float32:
+            raise ValueError("KV cache currently supports float32 weights only")
+        ids = normalize_ids(token_ids, self.config)
+        caches, positions = validate_decode_batch(self, ids, caches, self.token.device)
+        b = len(caches)
+        h, n = self.config.hidden_size, self.config.heads
+        end = max(positions) + 1
+        ids = torch.as_tensor(ids, device=self.token.device, dtype=torch.long)
+        pos_ids = torch.tensor(positions, device=ids.device)
+        x = self.token[ids] + self.position[pos_ids, None, :]
+        mask = torch.arange(end, device=x.device)[None, None, None, :] > pos_ids[:, None, None, None]
+        def get(i, name):
+            return getattr(self, f"{i}_{name}")
+        for i in range(self.config.layers):
+            a = F.layer_norm(x, (h,), get(i, "attention_scale"), get(i, "attention_bias"), 1e-5)
+            q, k, v = (z.reshape(b, 1, n, h//n).transpose(1, 2)
+                       for z in (a @ get(i, "qkv")).chunk(3, dim=-1))
+            keys = torch.zeros((b, n, end, h//n), device=x.device, dtype=x.dtype)
+            values = torch.zeros_like(keys)
+            for row, (cache, pos) in enumerate(zip(caches, positions)):
+                ck, cv = cache._layers[i]
+                ck[0, :, pos:pos+1] = k[row]
+                cv[0, :, pos:pos+1] = v[row]
+                keys[row, :, :pos+1] = ck[0, :, :pos+1]
+                values[row, :, :pos+1] = cv[0, :, :pos+1]
+            scores = (q @ keys.transpose(-1, -2)) * ((h//n)**-0.5)
+            attended = (scores.masked_fill(mask, float("-inf")).softmax(dim=-1) @ values).transpose(1, 2).reshape(b, 1, h)
+            x = x + attended @ get(i, "attention_out")
+            a = F.layer_norm(x, (h,), get(i, "mlp_scale"), get(i, "mlp_bias"), 1e-5)
+            x = x + F.gelu(a @ get(i, "mlp_in"), approximate="tanh") @ get(i, "mlp_out")
+        logits = F.layer_norm(x, (h,), self.final_scale, self.final_bias, 1e-5) @ self.lm_head
+        for cache, pos in zip(caches, positions):
+            cache._commit(pos + 1)
         return logits

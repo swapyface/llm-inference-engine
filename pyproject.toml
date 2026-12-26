@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-inference-engine"
-version = "0.2.0"
+version = "0.3.0"
 description = "Experimental decoder-only inference and serving optimization"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,7 @@ torch = ["torch>=2.5,<3"]
 [project.scripts]
 llm-inference-bench = "llm_inference_engine.benchmark:main"
 llm-inference-kv-bench = "llm_inference_engine.kv_benchmark:main"
+llm-inference-scheduler-bench = "llm_inference_engine.scheduler_benchmark:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

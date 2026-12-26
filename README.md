@@ -19,6 +19,7 @@ Python 3.11+.
 python -m pip install .
 llm-inference-bench --backend numpy --trials 10 --warmups 3 --output results/numpy.json
 llm-inference-kv-bench --backend numpy --output results/kv.json
+llm-inference-scheduler-bench --backend numpy --output results/scheduler.json
 python -m unittest discover -s tests -v
 ```
 
@@ -32,6 +33,29 @@ llm-inference-bench --backend torch --device cpu --threads 1 --output results/to
 NumPy serves as an independent numerical reference for the PyTorch decoder.
 Both use identical weights, prompts, and greedy decoding. The report records
 hashes for weights, inputs and semantic outputs; timing is measured separately.
+
+## Scheduling API
+
+```python
+from llm_inference_engine.model import ModelConfig, NumpyDecoder, initialize
+from llm_inference_engine.scheduler import Scheduler
+
+config = ModelConfig()
+model = NumpyDecoder(config, initialize(config))
+scheduler = Scheduler(model, policy="continuous", max_batch=4)
+scheduler.submit("a", [1, 2, 3], 8)
+scheduler.submit("b", [4, 5], 4)
+while scheduler.pending:
+    scheduler.step()
+print(scheduler.forget("a").tokens)
+print(scheduler.forget("b").tokens)
+```
+
+Static and dynamic cohort policies provide controlled baselines. Continuous
+batching admits new requests into available slots each iteration. FIFO admission,
+cancellation, queue and cache limits, and per-request lifecycle metrics are
+implemented. Prefill runs individually; ragged decode uses batched projections
+and masked attention with independent per-session cache state.
 
 ## Technical design
 
@@ -56,13 +80,14 @@ flowchart LR
 - Benchmarks record warmups, seeds, runtime metadata, TTFT, TPOT, latency
   percentiles, output throughput, and parameter bytes.
 
-See [architecture](docs/architecture.md), [baseline findings](docs/baseline-results.md)
+See [architecture](docs/architecture.md), [baseline findings](docs/baseline-results.md),
 [KV-cache experiment](docs/kv-cache-results.md),
+[scheduling experiment](docs/scheduler-results.md),
 and [engineering roadmap](docs/roadmap.md).
 
 ## Limitations
 
-Current measurements are serial, small-scale, and untrained. No tokenizer,
-continuous batching, prefix cache, serving endpoint, or quantization
-is implemented yet. Parameter bytes are not peak runtime memory.
+Current measurements use small-scale, untrained models and logical-arrival scheduling workloads. No tokenizer,
+prefix cache, serving endpoint, or quantization
+is implemented yet. Parameter and KV payload bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.

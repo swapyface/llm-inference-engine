@@ -66,3 +66,16 @@ class KVCache:
 
     def _commit(self, end):
         self._position = end
+
+
+def validate_decode_batch(owner, ids, caches, device):
+    """Validate the entire ragged decode batch before any cache writes."""
+    caches = tuple(caches)
+    if len(caches) != len(ids) or ids.shape[1] != 1:
+        raise ValueError("one single-token row per cache required")
+    if len({id(c) for c in caches}) != len(caches):
+        raise ValueError("duplicate cache in decode batch")
+    if not all(isinstance(c, KVCache) for c in caches):
+        raise ValueError("expected KVCache instances")
+    positions = [c._validate(owner, (1, 1), prefill=False, device=device)[0] for c in caches]
+    return caches, positions

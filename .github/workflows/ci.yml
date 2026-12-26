@@ -47,6 +47,18 @@ jobs:
               assert a[key] == b[key], key
           print("Paired KV cache outputs matched on both CPU backends.")
           PY2
+      - name: Run paired scheduler experiment
+        run: |
+          llm-inference-scheduler-bench --backend numpy --trials 2 --warmups 1 --output results/scheduler-numpy.json
+          llm-inference-scheduler-bench --backend torch --trials 2 --warmups 1 --output results/scheduler-torch.json
+          python - <<'PY3'
+          import json
+          a = json.load(open("results/scheduler-numpy.json"))
+          b = json.load(open("results/scheduler-torch.json"))
+          for key in ("weights_sha256", "workload_sha256", "semantic_sha256"):
+              assert a[key] == b[key], key
+          print("Scheduler outputs matched across all policies and CPU backends.")
+          PY3
       - uses: actions/upload-artifact@v4
         with:
           name: inference-cpu
