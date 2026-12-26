@@ -1,0 +1,56 @@
+"""PyTorch execution of the same explicit decoder; optional dependency."""
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .model import ModelConfig, checked_weights, normalize_ids
+
+
+class TorchDecoder(nn.Module):
+    backend = "torch"
+
+    def __init__(self, config: ModelConfig, weights, device="cpu"):
+        super().__init__()
+        self.config = config
+        self.device = torch.device(device)
+        if self.device.type not in ("cpu", "mps", "cuda"):
+            raise ValueError("supported devices: cpu, mps, cuda")
+        if self.device.type == "mps" and not torch.backends.mps.is_available():
+            raise ValueError("MPS is not available")
+        if self.device.type == "cuda" and not torch.cuda.is_available():
+            raise ValueError("CUDA is not available")
+        for key, value in checked_weights(config, weights).items():
+            self.register_buffer(key, torch.from_numpy(value).to(self.device))
+        self.eval()
+
+    @torch.inference_mode()
+    def forward(self, token_ids):
+        ids = torch.as_tensor(normalize_ids(token_ids, self.config),
+                              device=self.token.device, dtype=torch.long)
+        b, t = ids.shape
+        h, n = self.config.hidden_size, self.config.heads
+        x = self.token[ids] + self.position[:t]
+        # A boolean causal mask is shared across batches and heads.
+        mask = torch.ones((t, t), device=x.device, dtype=torch.bool).triu(1)
+        def get(i, name):
+            return getattr(self, f"{i}_{name}")
+
+        for i in range(self.config.layers):
+            a = F.layer_norm(x, (h,), get(i, "attention_scale"), get(i, "attention_bias"), 1e-5)
+            q, k, v = (z.reshape(b, t, n, h//n).transpose(1, 2)
+                       for z in (a @ get(i, "qkv")).chunk(3, dim=-1))
+            scores = (q @ k.transpose(-1, -2)) * ((h//n) ** -0.5)
+            probs = scores.masked_fill(mask, float("-inf")).softmax(dim=-1)
+            attended = (probs @ v).transpose(1, 2).reshape(b, t, h)
+            x = x + attended @ get(i, "attention_out")
+            a = F.layer_norm(x, (h,), get(i, "mlp_scale"), get(i, "mlp_bias"), 1e-5)
+            x = x + F.gelu(a @ get(i, "mlp_in"), approximate="tanh") @ get(i, "mlp_out")
+        return F.layer_norm(x, (h,), self.final_scale, self.final_bias, 1e-5) @ self.lm_head
+
+    def logits(self, token_ids) -> np.ndarray:
+        return self.forward(token_ids).cpu().numpy()
+
+    def next_token(self, ids):
+        # item() waits for the device result; end-to-end latency includes the transfer.
+        return int(self.forward([ids])[0, -1].argmax().item())
