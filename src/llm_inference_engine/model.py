@@ -148,6 +148,7 @@ class NumpyDecoder:
         ids = normalize_ids(token_ids, self.config)
         b, t = ids.shape
         start, end = cache._validate(self, ids.shape, prefill=prefill, device=self.device)
+        cache._validate_tokens(ids, prefill=prefill)
         h, n = self.config.hidden_size, self.config.heads
         w = self.weights
         x = w["token"][ids] + w["position"][start:end]
@@ -156,13 +157,12 @@ class NumpyDecoder:
             a = layer_norm(x, w[f"{i}_attention_scale"], w[f"{i}_attention_bias"])
             q, k, v = np.split(a @ w[f"{i}_qkv"], 3, axis=-1)
             q, k, v = (z.reshape(b, t, n, h//n).transpose(0, 2, 1, 3) for z in (q, k, v))
-            keys, values = cache._layers[i]
-            keys[:, :, start:end, :] = k
-            values[:, :, start:end, :] = v
-            scores = (q @ keys[:, :, :end, :].swapaxes(-1, -2)) * np.float32((h//n)**-0.5)
+            cache._write_layer(i, start, end, k, v)
+            keys, values = cache._read_layer(i, end)
+            scores = (q @ keys.swapaxes(-1, -2)) * np.float32((h//n)**-0.5)
             if mask is not None:
                 scores = np.where(mask, -np.inf, scores)
-            attended = (softmax(scores) @ values[:, :, :end, :]).transpose(0, 2, 1, 3).reshape(b, t, h)
+            attended = (softmax(scores) @ values).transpose(0, 2, 1, 3).reshape(b, t, h)
             x = x + attended @ w[f"{i}_attention_out"]
             a = layer_norm(x, w[f"{i}_mlp_scale"], w[f"{i}_mlp_bias"])
             x = x + gelu(a @ w[f"{i}_mlp_in"]) @ w[f"{i}_mlp_out"]
@@ -187,11 +187,10 @@ class NumpyDecoder:
             keys = np.zeros((b, n, end, h//n), np.float32)
             values = np.zeros_like(keys)
             for row, (cache, pos) in enumerate(zip(caches, positions)):
-                ck, cv = cache._layers[i]
-                ck[0, :, pos:pos+1] = k[row]
-                cv[0, :, pos:pos+1] = v[row]
-                keys[row, :, :pos+1] = ck[0, :, :pos+1]
-                values[row, :, :pos+1] = cv[0, :, :pos+1]
+                cache._write_layer(i, pos, pos+1, k[row:row+1], v[row:row+1])
+                ck, cv = cache._read_layer(i, pos+1)
+                keys[row, :, :pos+1] = ck[0]
+                values[row, :, :pos+1] = cv[0]
             scores = (q @ keys.swapaxes(-1, -2)) * np.float32((h//n)**-0.5)
             attended = (softmax(np.where(mask, -np.inf, scores)) @ values).transpose(0, 2, 1, 3).reshape(b, 1, h)
             x = x + attended @ w[f"{i}_attention_out"]

@@ -20,6 +20,7 @@ python -m pip install .
 llm-inference-bench --backend numpy --trials 10 --warmups 3 --output results/numpy.json
 llm-inference-kv-bench --backend numpy --output results/kv.json
 llm-inference-scheduler-bench --backend numpy --output results/scheduler.json
+llm-inference-page-bench --backend numpy --output results/page.json
 python -m unittest discover -s tests -v
 ```
 
@@ -57,6 +58,30 @@ cancellation, queue and cache limits, and per-request lifecycle metrics are
 implemented. Prefill runs individually; ragged decode uses batched projections
 and masked attention with independent per-session cache state.
 
+## Paged KV cache
+
+Use a model-scoped pool with fixed physical pages and optional full-block
+prefix reuse. The scheduler reserves capacity on admission and releases active
+page references on completion, failure or cancellation.
+
+```python
+from llm_inference_engine.paged_cache import PagePool
+
+pool = PagePool(model, block_size=8, max_bytes=192 * 1024)
+scheduler = Scheduler(model, page_pool=pool, max_cache_bytes=192 * 1024)
+scheduler.submit("request", [1, 2, 3], 8)
+while scheduler.pending:
+    scheduler.step()
+print(scheduler.forget("request").tokens)
+print(pool.stats())
+pool.clear_idle()
+```
+
+A logical block table maps each request to physical pages. The reference
+attention path gathers those pages in sequence; this is not a fused GPU
+paged-attention kernel. Use a separate pool per trust domain, model/device,
+and immutable weight set.
+
 ## Technical design
 
 ```mermaid
@@ -83,11 +108,12 @@ flowchart LR
 See [architecture](docs/architecture.md), [baseline findings](docs/baseline-results.md),
 [KV-cache experiment](docs/kv-cache-results.md),
 [scheduling experiment](docs/scheduler-results.md),
+[paged-cache experiment](docs/page-cache-results.md),
 and [engineering roadmap](docs/roadmap.md).
 
 ## Limitations
 
 Current measurements use small-scale, untrained models and logical-arrival scheduling workloads. No tokenizer,
-prefix cache, serving endpoint, or quantization
+serving endpoint, or quantization
 is implemented yet. Parameter and KV payload bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.
