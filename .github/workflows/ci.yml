@@ -59,6 +59,18 @@ jobs:
               assert a[key] == b[key], key
           print("Scheduler outputs matched across all policies and CPU backends.")
           PY3
+      - name: Run paired page cache experiment
+        run: |
+          llm-inference-page-bench --backend numpy --trials 2 --warmups 1 --output results/page-numpy.json
+          llm-inference-page-bench --backend torch --trials 2 --warmups 1 --output results/page-torch.json
+          python - <<'PY4'
+          import json
+          a = json.load(open("results/page-numpy.json"))
+          b = json.load(open("results/page-torch.json"))
+          for key in ("weights_sha256", "workload_sha256", "semantic_sha256"):
+              assert a[key] == b[key], key
+          print("Paged cache outputs matched across all modes and CPU backends.")
+          PY4
       - uses: actions/upload-artifact@v4
         with:
           name: inference-cpu

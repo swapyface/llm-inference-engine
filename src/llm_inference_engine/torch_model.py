@@ -75,6 +75,7 @@ class TorchDecoder(nn.Module):
             raise ValueError("expected a float32 KVCache")
         validated = normalize_ids(token_ids, self.config)
         start, end = cache._validate(self, validated.shape, prefill=prefill, device=self.token.device)
+        cache._validate_tokens(validated, prefill=prefill)
         ids = torch.as_tensor(validated, device=self.token.device, dtype=torch.long)
         b, t = ids.shape
         h, n = self.config.hidden_size, self.config.heads
@@ -89,13 +90,12 @@ class TorchDecoder(nn.Module):
             a = F.layer_norm(x, (h,), get(i, "attention_scale"), get(i, "attention_bias"), 1e-5)
             q, k, v = (z.reshape(b, t, n, h//n).transpose(1, 2)
                        for z in (a @ get(i, "qkv")).chunk(3, dim=-1))
-            keys, values = cache._layers[i]
-            keys[:, :, start:end, :] = k
-            values[:, :, start:end, :] = v
-            scores = (q @ keys[:, :, :end, :].transpose(-1, -2)) * ((h//n)**-0.5)
+            cache._write_layer(i, start, end, k, v)
+            keys, values = cache._read_layer(i, end)
+            scores = (q @ keys.transpose(-1, -2)) * ((h//n)**-0.5)
             if mask is not None:
                 scores = scores.masked_fill(mask, float("-inf"))
-            attended = (scores.softmax(dim=-1) @ values[:, :, :end, :]).transpose(1, 2).reshape(b, t, h)
+            attended = (scores.softmax(dim=-1) @ values).transpose(1, 2).reshape(b, t, h)
             x = x + attended @ get(i, "attention_out")
             a = F.layer_norm(x, (h,), get(i, "mlp_scale"), get(i, "mlp_bias"), 1e-5)
             x = x + F.gelu(a @ get(i, "mlp_in"), approximate="tanh") @ get(i, "mlp_out")
@@ -125,11 +125,10 @@ class TorchDecoder(nn.Module):
             keys = torch.zeros((b, n, end, h//n), device=x.device, dtype=x.dtype)
             values = torch.zeros_like(keys)
             for row, (cache, pos) in enumerate(zip(caches, positions)):
-                ck, cv = cache._layers[i]
-                ck[0, :, pos:pos+1] = k[row]
-                cv[0, :, pos:pos+1] = v[row]
-                keys[row, :, :pos+1] = ck[0, :, :pos+1]
-                values[row, :, :pos+1] = cv[0, :, :pos+1]
+                cache._write_layer(i, pos, pos+1, k[row:row+1], v[row:row+1])
+                ck, cv = cache._read_layer(i, pos+1)
+                keys[row, :, :pos+1] = ck[0]
+                values[row, :, :pos+1] = cv[0]
             scores = (q @ keys.transpose(-1, -2)) * ((h//n)**-0.5)
             attended = (scores.masked_fill(mask, float("-inf")).softmax(dim=-1) @ values).transpose(1, 2).reshape(b, 1, h)
             x = x + attended @ get(i, "attention_out")

@@ -42,7 +42,7 @@ overhead and device runtime memory. The cache is not thread-safe.
 
 Prefill still performs quadratic attention in prompt length; a single decode
 step attends linearly over the populated context, rather than recomputing
-every previous position. The cache uses absolute positional embeddings and
+every previous position. The original contiguous cache uses absolute positional embeddings and
 has no paging, prefix sharing or eviction. Independent concurrent sessions
 must use separate caches.
 
@@ -70,4 +70,42 @@ then gathers each layer's populated KV prefix into padded scratch tensors.
 A row-specific mask prevents attention to padding. Cached positions advance
 only after all layers succeed. This is a correctness-first implementation:
 scratch allocation and copies are not counted in persistent KV payload, and
-there is no paged allocator, chunked prefill, async serving or GPU benchmark.
+this original contiguous path has no paged allocator. Neither path has chunked
+prefill, async serving or a GPU benchmark.
+
+## Paged cache and prefix ownership
+
+Each layer has a fixed physical pool of K and V pages, each page holding
+a fixed number of token slots. A request page table maps logical block
+indices to physical IDs; physical addresses need not be adjacent. Attention
+gathers the populated prefix in logical order before masking and matrix
+multiplication. This is a page-addressed reference implementation, not a
+fused paged-attention kernel. Scratch allocation and page gathering can
+add significant overhead.
+
+Admission reserves the request's full context budget rounded to whole pages,
+minus any reused full blocks. This avoids decode-time allocation failures
+or deadlock at the expense of reserving future token slots. Pool exhaustion
+defers FIFO admission; a request that can never fit is rejected. Page size
+trades internal rounding against table/index overhead. No contiguous range
+is necessary, so external fragmentation within the fixed-size pool does not
+prevent allocation when enough pages are available.
+
+The prefix index maps exact full token tuples to immutable committed pages.
+At least the final prompt token is recomputed to obtain logits. Partial pages
+and generated tokens are never indexed. Shared pages are never overwritten:
+new writes land in private pages after the shared prefix boundary. An active
+reference count and an independent index pin protect each page. Idle indexed
+pages can be evicted in least-recently-used order; active pages cannot.
+Cache admission is checked before mutating references or evicting. Failed
+prefill does not publish or commit uninitialized KV. Completion, cancellation
+and failure release active references; clear_idle releases idle index pins.
+
+The pool belongs to one model/device and assumes immutable weights and a
+single trusted tenant/domain. Exact token tuples are retained in the index;
+use a separate pool for each trust domain and recreate it after any weight
+or device change. This is not cross-tenant isolation. No thread safety,
+preemption, spill, or secure erasure is provided. Physical memory is reserved
+at pool construction; active occupancy, resident occupancy, page rounding and
+total allocated payload are separate metrics. Peak process/device memory
+also includes temporary tensors, model weights and allocator overhead.

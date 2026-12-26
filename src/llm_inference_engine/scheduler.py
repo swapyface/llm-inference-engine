@@ -52,7 +52,7 @@ class Scheduler:
     every iteration. Prefill is per request; decode is genuinely batched.
     """
     def __init__(self, model, *, policy="continuous", max_batch=4, max_queue=64,
-                 max_cache_bytes=16*1024*1024, wait_ticks=2, clock=perf_counter):
+                 max_cache_bytes=16*1024*1024, wait_ticks=2, clock=perf_counter, page_pool=None):
         if policy not in {"static", "dynamic", "continuous"}:
             raise ValueError("unknown scheduling policy")
         if any(type(n) is not int or n < 1 for n in (max_batch, max_queue, max_cache_bytes)):
@@ -62,6 +62,9 @@ class Scheduler:
         self.model, self.policy = model, policy
         self.max_batch, self.max_queue = max_batch, max_queue
         self.max_cache_bytes, self.wait_ticks = max_cache_bytes, wait_ticks
+        if page_pool is not None and (page_pool.model is not model or page_pool.stats().allocated_bytes > max_cache_bytes):
+            raise ValueError("page pool must belong to model and fit scheduler budget")
+        self.page_pool = page_pool
         self.clock = clock
         self.tick = 0
         self._queued, self._active, self._requests = deque(), {}, {}
@@ -81,6 +84,8 @@ class Scheduler:
             raise ValueError("invalid output or context budget")
         c = self.model.config
         cost = 2*c.layers*c.hidden_size*4*(len(ids)+new_tokens-1)
+        if self.page_pool is not None and self.page_pool.pages_for(len(ids)+new_tokens-1) > self.page_pool.total_pages:
+            raise ValueError("request exceeds page pool capacity")
         if cost > self.max_cache_bytes:
             raise ValueError("request exceeds total cache budget")
         if len(self._queued) >= self.max_queue:
@@ -101,7 +106,11 @@ class Scheduler:
 
     def _finish(self, r, status, *, end_tick, error=None):
         if r.cache is not None:
-            self.allocated_bytes -= r.cost
+            if self.page_pool is not None:
+                r.cache.close()
+                self.allocated_bytes = self.page_pool.stats().active_bytes
+            else:
+                self.allocated_bytes -= r.cost
             r.cache = None
         self._active.pop(r.request_id, None)
         r.status, r.finished_tick, r.error = status, end_tick, error
@@ -136,17 +145,28 @@ class Scheduler:
             if not self._queued:
                 break
             r = self._queued[0]
-            if self.allocated_bytes+r.cost > self.max_cache_bytes:
-                break  # no bypass: preserve FIFO even under memory pressure
+            if self.page_pool is not None:
+                reserved = self.page_pool.try_open(r.prompt, len(r.prompt)+r.new_tokens-1)
+                if reserved is None:
+                    break
+            else:
+                reserved = None
+                if self.allocated_bytes+r.cost > self.max_cache_bytes:
+                    break  # no bypass: preserve FIFO even under memory pressure
             self._queued.popleft()
             r.status, r.admitted_tick = "active", self.tick
             self._active[r.request_id] = r
             try:
-                r.cache = self.model.new_cache(1, len(r.prompt)+r.new_tokens-1, max_bytes=r.cost)
-                self.allocated_bytes += r.cost
+                if reserved is not None:
+                    r.cache = reserved
+                    self.allocated_bytes = self.page_pool.stats().active_bytes
+                else:
+                    r.cache = self.model.new_cache(1, len(r.prompt)+r.new_tokens-1, max_bytes=r.cost)
+                    self.allocated_bytes += r.cost
                 self.peak_cache_bytes = max(self.peak_cache_bytes, self.allocated_bytes)
                 self.prefill_calls += 1
-                logits = self.model.prefill([r.prompt], r.cache)
+                suffix = r.prompt[r.cache.prefix_tokens:] if reserved is not None else r.prompt
+                logits = self.model.prefill([suffix], r.cache)
                 self._emit(r, logits[0, -1].argmax().item())
             except Exception as exc:
                 self._finish(r, "failed", end_tick=self.tick+1, error=type(exc).__name__)

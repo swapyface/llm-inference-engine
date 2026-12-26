@@ -6,7 +6,7 @@
   versus uncached logit correctness.
 - Scheduling (v0.3, implemented): static, dynamic and continuous batching, request bounds,
   cancellation and fairness.
-- Memory: block-based allocation, prefix reuse, isolation and eviction under
+- Memory (v0.4, implemented): block-based allocation, prefix reuse, isolation and eviction under
   a fixed cache budget.
 - Benchmarking: controlled workloads, latency distributions, throughput and
   memory accounting; independent comparison against an established reference.

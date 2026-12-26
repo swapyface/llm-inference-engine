@@ -64,6 +64,18 @@ class KVCache:
             raise ValueError("cache capacity exceeded")
         return self._position, self._position + length
 
+    def _validate_tokens(self, ids, *, prefill):
+        pass
+
+    def _write_layer(self, layer, start, end, k, v):
+        keys, values = self._layers[layer]
+        keys[:, :, start:end, :] = k
+        values[:, :, start:end, :] = v
+
+    def _read_layer(self, layer, end):
+        keys, values = self._layers[layer]
+        return keys[:, :, :end, :], values[:, :, :end, :]
+
     def _commit(self, end):
         self._position = end
 
@@ -78,4 +90,6 @@ def validate_decode_batch(owner, ids, caches, device):
     if not all(isinstance(c, KVCache) for c in caches):
         raise ValueError("expected KVCache instances")
     positions = [c._validate(owner, (1, 1), prefill=False, device=device)[0] for c in caches]
+    for cache, row in zip(caches, ids):
+        cache._validate_tokens(row[None, :], prefill=False)
     return caches, positions
