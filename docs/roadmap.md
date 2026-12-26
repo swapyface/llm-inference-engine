@@ -1,8 +1,8 @@
 # Engineering roadmap
 
-- Baseline: explicit causal decoder, NumPy reference, PyTorch parity, greedy
+- Baseline (v0.1, implemented): explicit causal decoder, NumPy reference, PyTorch parity, greedy
   generation and reproducible serial measurements.
-- Incremental decoding: per-layer KV state, prefill/decode boundaries and cached
+- Incremental decoding (v0.2, implemented): per-layer KV state, prefill/decode boundaries and cached
   versus uncached logit correctness.
 - Scheduling: static, dynamic and continuous batching, request bounds,
   cancellation and fairness.

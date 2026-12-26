@@ -1,4 +1,4 @@
-name: Inference correctness and baseline benchmarks
+name: Inference correctness and paired benchmarks
 on:
   push:
   pull_request:
@@ -8,6 +8,9 @@ jobs:
   cpu:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,9 +35,21 @@ jobs:
               assert a[key] == b[key], key
           print("Paired CPU baseline matched model weights, prompts and greedy outputs.")
           PY
+      - name: Run paired KV cache experiment
+        run: |
+          llm-inference-kv-bench --backend numpy --trials 3 --warmups 1 --output results/kv-numpy.json
+          llm-inference-kv-bench --backend torch --device cpu --threads 1 --trials 3 --warmups 1 --output results/kv-torch.json
+          python - <<'PY2'
+          import json
+          a = json.load(open("results/kv-numpy.json"))
+          b = json.load(open("results/kv-torch.json"))
+          for key in ("weights_sha256", "workload_sha256", "semantic_sha256"):
+              assert a[key] == b[key], key
+          print("Paired KV cache outputs matched on both CPU backends.")
+          PY2
       - uses: actions/upload-artifact@v4
         with:
-          name: baseline-cpu
+          name: inference-cpu
           path: results/*.json
           if-no-files-found: error
           retention-days: 14

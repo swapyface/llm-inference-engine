@@ -18,6 +18,7 @@ Python 3.11+.
 ```bash
 python -m pip install .
 llm-inference-bench --backend numpy --trials 10 --warmups 3 --output results/numpy.json
+llm-inference-kv-bench --backend numpy --output results/kv.json
 python -m unittest discover -s tests -v
 ```
 
@@ -41,22 +42,27 @@ flowchart LR
     C --> D[Causal attention and MLP]
     D --> E[Final norm and vocabulary logits]
     E --> F[Greedy token selection]
-    F --> A
+    F --> H[Incremental token decode]
+    H --> C
+    C <--> I[Bounded per-layer KV cache]
     F --> G[Per-token latency and semantic report]
 ```
 
 - Explicit causal mask prevents future-token attention.
 - Full-context decoding is an intentionally unoptimized reference.
+- Cached generation prefills once, then decodes one token at a time.
+- Per-session KV allocation is checked against capacity and an optional byte budget.
 - Greedy generation has a checked context and output-length budget.
 - Benchmarks record warmups, seeds, runtime metadata, TTFT, TPOT, latency
   percentiles, output throughput, and parameter bytes.
 
 See [architecture](docs/architecture.md), [baseline findings](docs/baseline-results.md)
+[KV-cache experiment](docs/kv-cache-results.md),
 and [engineering roadmap](docs/roadmap.md).
 
 ## Limitations
 
 Current measurements are serial, small-scale, and untrained. No tokenizer,
-KV cache, continuous batching, prefix cache, serving endpoint, or quantization
-is implemented in this baseline. Parameter bytes are not peak runtime memory.
+continuous batching, prefix cache, serving endpoint, or quantization
+is implemented yet. Parameter bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.
