@@ -45,3 +45,29 @@ step attends linearly over the populated context, rather than recomputing
 every previous position. The cache uses absolute positional embeddings and
 has no paging, prefix sharing or eviction. Independent concurrent sessions
 must use separate caches.
+
+## Request scheduler
+
+The synchronous scheduler owns a FIFO queue, active sessions, and terminal
+results. Submissions validate context and per-request cache cost; queued requests
+do not allocate cache. Admission is constrained by active slots and aggregate
+reserved KV payload. An expensive request at the head is not bypassed, preventing
+starvation at the cost of head-of-line blocking. Each iteration admits at most
+the available slot count, prefills admitted requests individually, and performs
+one batched decode call for sessions active at the start of the iteration.
+
+Static admission waits for a cohort to drain. Dynamic admission also waits for
+the batch to fill or a bounded logical collection window to elapse. Continuous
+admission fills available slots every iteration; completed and cancelled sessions
+release their cache immediately. Cancellation is cooperative between iterations.
+Backend failures terminate affected requests and release their allocations.
+Terminal snapshots are retained until the caller calls forget; callers must
+consume results to bound retained metadata. The scheduler is single-owner and
+not thread safe.
+
+Ragged decode uses a row-specific absolute position, projects one token per row,
+then gathers each layer's populated KV prefix into padded scratch tensors.
+A row-specific mask prevents attention to padding. Cached positions advance
+only after all layers succeed. This is a correctness-first implementation:
+scratch allocation and copies are not counted in persistent KV payload, and
+there is no paged allocator, chunked prefill, async serving or GPU benchmark.

@@ -4,7 +4,7 @@
   generation and reproducible serial measurements.
 - Incremental decoding (v0.2, implemented): per-layer KV state, prefill/decode boundaries and cached
   versus uncached logit correctness.
-- Scheduling: static, dynamic and continuous batching, request bounds,
+- Scheduling (v0.3, implemented): static, dynamic and continuous batching, request bounds,
   cancellation and fairness.
 - Memory: block-based allocation, prefix reuse, isolation and eviction under
   a fixed cache budget.
