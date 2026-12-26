@@ -1,2 +1,62 @@
-# llm-inference-engine
-A lightweight LLM inference and serving optimization engine exploring KV caching, continuous batching, prefix caching, request scheduling, memory management, and quantization to benchmark throughput, latency, and resource efficiency.
+# LLM Inference Engine
+
+An experimental decoder-only inference runtime for studying correctness, latency,
+throughput, attention state, and scheduling. The baseline implements explicit
+causal self-attention, normalization, residual blocks, and greedy generation,
+rather than delegating the model loop to a hosted service.
+
+[![Inference CI](https://github.com/swapyface/llm-inference-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/swapyface/llm-inference-engine/actions/workflows/ci.yml)
+
+The initial implementation uses small, randomly initialized float32 weights and
+synthetic token IDs. It is not a pretrained language model or production server.
+No model downloads or API calls are required.
+
+## Quick start
+
+Python 3.11+.
+
+```bash
+python -m pip install .
+llm-inference-bench --backend numpy --trials 10 --warmups 3 --output results/numpy.json
+python -m unittest discover -s tests -v
+```
+
+Optional local PyTorch execution (CPU, or MPS/CUDA when available):
+
+```bash
+python -m pip install '.[torch]'
+llm-inference-bench --backend torch --device cpu --threads 1 --output results/torch.json
+```
+
+NumPy serves as an independent numerical reference for the PyTorch decoder.
+Both use identical weights, prompts, and greedy decoding. The report records
+hashes for weights, inputs and semantic outputs; timing is measured separately.
+
+## Technical design
+
+```mermaid
+flowchart LR
+    A[Synthetic token IDs] --> B[Token and position embeddings]
+    B --> C[Pre-norm decoder blocks]
+    C --> D[Causal attention and MLP]
+    D --> E[Final norm and vocabulary logits]
+    E --> F[Greedy token selection]
+    F --> A
+    F --> G[Per-token latency and semantic report]
+```
+
+- Explicit causal mask prevents future-token attention.
+- Full-context decoding is an intentionally unoptimized reference.
+- Greedy generation has a checked context and output-length budget.
+- Benchmarks record warmups, seeds, runtime metadata, TTFT, TPOT, latency
+  percentiles, output throughput, and parameter bytes.
+
+See [architecture](docs/architecture.md), [baseline findings](docs/baseline-results.md)
+and [engineering roadmap](docs/roadmap.md).
+
+## Limitations
+
+Current measurements are serial, small-scale, and untrained. No tokenizer,
+KV cache, continuous batching, prefix cache, serving endpoint, or quantization
+is implemented in this baseline. Parameter bytes are not peak runtime memory.
+Hardware-specific measurements are not comparable without controlled workloads.
