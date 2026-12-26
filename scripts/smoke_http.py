@@ -3,7 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from llm_inference_engine.generation import generate_cached
@@ -22,7 +22,9 @@ def run(base):
             with send("/readyz") as r:
                 assert json.load(r)["ready"]
             break
-        except (URLError,TimeoutError):
+        except OSError:
+            # Docker can accept a TCP connection while the app is still
+            # starting, then reset it before Uvicorn begins listening.
             if time.monotonic()>=end:
                 raise
             time.sleep(.25)
