@@ -8,7 +8,7 @@
   cancellation and fairness.
 - Memory (v0.4, implemented): block-based allocation, prefix reuse, isolation and eviction under
   a fixed cache budget.
-- Benchmarking: controlled workloads, latency distributions, throughput and
+- Benchmarking (v0.5, implemented): controlled workloads, latency distributions, throughput and
   memory accounting; independent comparison against an established reference.
 - Serving: streaming interface, metrics, correctness/regression gates,
   installable package and documented experimental findings.

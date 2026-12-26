@@ -21,6 +21,7 @@ llm-inference-bench --backend numpy --trials 10 --warmups 3 --output results/num
 llm-inference-kv-bench --backend numpy --output results/kv.json
 llm-inference-scheduler-bench --backend numpy --output results/scheduler.json
 llm-inference-page-bench --backend numpy --output results/page.json
+llm-inference-load-bench --backend numpy --output results/load.json
 python -m unittest discover -s tests -v
 ```
 
@@ -82,6 +83,24 @@ attention path gathers those pages in sequence; this is not a fused GPU
 paged-attention kernel. Use a separate pool per trust domain, model/device,
 and immutable weight set.
 
+## Wall-clock load testing
+
+The open-loop harness schedules overlapping requests at configurable arrival
+rates; completed outputs are checked against a serial reference. It records
+rejections, queue and delivery delays, TTFT, TPOT, tail latency, throughput,
+SLO goodput, KV occupancy and isolated process peak RSS.
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 llm-inference-load-bench --rates 30 150 1000 --output results/load.json
+llm-inference-regression baseline.json candidate.json
+# Optional CPU PyTorch dependency:
+llm-inference-reference --output results/sdpa-reference.json
+```
+
+The regression CLI compares matched reports and fails on configurable
+throughput, latency and rejection changes. Wall-clock timings are not gated
+on shared CI runners.
+
 ## Technical design
 
 ```mermaid
@@ -109,11 +128,12 @@ See [architecture](docs/architecture.md), [baseline findings](docs/baseline-resu
 [KV-cache experiment](docs/kv-cache-results.md),
 [scheduling experiment](docs/scheduler-results.md),
 [paged-cache experiment](docs/page-cache-results.md),
+[wall-clock load experiment](docs/load-results.md),
 and [engineering roadmap](docs/roadmap.md).
 
 ## Limitations
 
-Current measurements use small-scale, untrained models and logical-arrival scheduling workloads. No tokenizer,
+Current measurements use small-scale, untrained models and in-process logical or wall-clock arrivals. No tokenizer,
 serving endpoint, or quantization
 is implemented yet. Parameter and KV payload bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.

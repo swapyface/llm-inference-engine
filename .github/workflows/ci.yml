@@ -71,6 +71,26 @@ jobs:
               assert a[key] == b[key], key
           print("Paged cache outputs matched across all modes and CPU backends.")
           PY4
+      - name: Run independent SDPA reference
+        run: llm-inference-reference --output results/sdpa-reference.json
+      - name: Run open-loop load smoke and regression gate smoke
+        run: |
+          llm-inference-load-bench --backend numpy --rates 100 1000 --trials 1 --requests 8 --max-queue 4 --output results/load-numpy.json
+          llm-inference-load-bench --backend torch --rates 100 1000 --trials 1 --requests 8 --max-queue 4 --output results/load-torch.json
+          python - <<'PY5'
+          import json
+          a = json.load(open("results/load-numpy.json"))
+          b = json.load(open("results/load-torch.json"))
+          for key in ("weights_sha256", "workload_sha256", "semantic_sha256"):
+              assert a[key] == b[key], key
+          for report in (a,b):
+              for cell in report["cells"]:
+                  for m in cell["metrics"].values():
+                      assert m["completed"] + m["rejected"] == m["offered"]
+                      assert m["completed"] > 0
+          print("Open-loop load accounting and serial reference hashes matched.")
+          PY5
+          llm-inference-regression results/load-numpy.json results/load-numpy.json --output results/regression-smoke.json
       - uses: actions/upload-artifact@v4
         with:
           name: inference-cpu
