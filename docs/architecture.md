@@ -109,3 +109,21 @@ preemption, spill, or secure erasure is provided. Physical memory is reserved
 at pool construction; active occupancy, resident occupancy, page rounding and
 total allocated payload are separate metrics. Peak process/device memory
 also includes temporary tensors, model weights and allocator overhead.
+
+## Wall-clock benchmark boundary
+
+Requests have intended monotonic arrival timestamps. The load driver delivers
+due arrivals between scheduler steps, and records delivery delay separately.
+The scheduler records intended-arrival-to-admission time, token timestamps and
+completion time relative to the intended arrival. A full queue rejects rather
+than blocking or shifting the offered load. This avoids closed-loop pacing
+that hides overload, but still has no HTTP, network or multi-threaded model
+execution. Each trial starts a fresh process and performs a small warmup;
+RSS is process high-water, distinct from the persistent KV payload, and timing
+excludes process/model/pool setup. Latency percentiles are completed-only;
+the completion fraction and SLO goodput disclose rejected requests.
+
+Independent SDPA validation compares identical seeded model mathematics using
+the PyTorch library attention primitive. The opt-in regression comparator
+requires matching hardware/runtime/configuration, workload and semantic hashes;
+timing thresholds are not CI pass criteria on shared runners.

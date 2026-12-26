@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 from time import perf_counter
+from math import isfinite
 
 from .model import normalize_ids
 
@@ -18,6 +19,8 @@ class RequestResult:
     ttft_ms: float | None
     latency_ms: float | None
     error: str | None
+    queue_ms: float | None = None
+    token_elapsed_ms: tuple[float, ...] = ()
 
 
 @dataclass
@@ -37,11 +40,14 @@ class _Request:
     ttft_ms: float | None = None
     latency_ms: float | None = None
     error: str | None = None
+    queue_ms: float | None = None
+    token_elapsed_ms: list[float] = field(default_factory=list)
 
     def snapshot(self):
         return RequestResult(self.request_id, self.status, tuple(self.tokens),
                              self.arrival_tick, self.admitted_tick, self.first_token_tick,
-                             self.finished_tick, self.ttft_ms, self.latency_ms, self.error)
+                             self.finished_tick, self.ttft_ms, self.latency_ms, self.error,
+                             self.queue_ms, tuple(self.token_elapsed_ms))
 
 
 class Scheduler:
@@ -76,7 +82,7 @@ class Scheduler:
     def pending(self):
         return len(self._queued) + len(self._active)
 
-    def submit(self, request_id, prompt, new_tokens):
+    def submit(self, request_id, prompt, new_tokens, *, arrival_time=None):
         if not isinstance(request_id, str) or not request_id or request_id in self._requests:
             raise ValueError("nonempty unique request ID required")
         ids = tuple(normalize_ids([prompt], self.model.config)[0].tolist())
@@ -90,7 +96,11 @@ class Scheduler:
             raise ValueError("request exceeds total cache budget")
         if len(self._queued) >= self.max_queue:
             raise OverflowError("request queue full")
-        r = _Request(request_id, ids, new_tokens, cost, self.tick, self.clock())
+        now = self.clock()
+        if arrival_time is not None and (type(arrival_time) not in (int, float)
+                or not isfinite(arrival_time) or arrival_time > now):
+            raise ValueError("arrival_time must be finite and no later than current clock")
+        r = _Request(request_id, ids, new_tokens, cost, self.tick, now if arrival_time is None else arrival_time)
         self._requests[request_id] = r
         self._queued.append(r)
         return r.snapshot()
@@ -127,9 +137,10 @@ class Scheduler:
 
     def _emit(self, r, token):
         r.tokens.append(int(token))
+        r.token_elapsed_ms.append((self.clock()-r.arrival_time)*1000)
         if len(r.tokens) == 1:
             r.first_token_tick = self.tick + 1
-            r.ttft_ms = (self.clock() - r.arrival_time)*1000
+            r.ttft_ms = r.token_elapsed_ms[0]
         if len(r.tokens) == r.new_tokens:
             self._finish(r, "completed", end_tick=self.tick+1)
 
@@ -155,6 +166,7 @@ class Scheduler:
                     break  # no bypass: preserve FIFO even under memory pressure
             self._queued.popleft()
             r.status, r.admitted_tick = "active", self.tick
+            r.queue_ms = (self.clock()-r.arrival_time)*1000
             self._active[r.request_id] = r
             try:
                 if reserved is not None:
