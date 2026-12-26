@@ -4,6 +4,8 @@ import hashlib
 
 import numpy as np
 
+from .cache import KVCache
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -127,3 +129,43 @@ class NumpyDecoder:
 
     def next_token(self, ids):
         return int(self.logits([ids])[0, -1].argmax())
+
+    def new_cache(self, batch_size, capacity, *, max_bytes=None):
+        return KVCache(self, batch_size, capacity, lambda shape: np.empty(shape, np.float32),
+                       max_bytes=max_bytes, device=self.device)
+
+    def prefill(self, token_ids, cache):
+        """Populate an empty session; returns logits for every input token."""
+        return self._cached_logits(token_ids, cache, prefill=True)
+
+    def decode(self, token_ids, cache):
+        """Append exactly one token per sequence; returns only new logits."""
+        return self._cached_logits(token_ids, cache, prefill=False)
+
+    def _cached_logits(self, token_ids, cache, *, prefill):
+        if not isinstance(cache, KVCache):
+            raise ValueError("expected a KVCache")
+        ids = normalize_ids(token_ids, self.config)
+        b, t = ids.shape
+        start, end = cache._validate(self, ids.shape, prefill=prefill, device=self.device)
+        h, n = self.config.hidden_size, self.config.heads
+        w = self.weights
+        x = w["token"][ids] + w["position"][start:end]
+        mask = np.arange(end)[None, :] > np.arange(start, end)[:, None] if prefill else None
+        for i in range(self.config.layers):
+            a = layer_norm(x, w[f"{i}_attention_scale"], w[f"{i}_attention_bias"])
+            q, k, v = np.split(a @ w[f"{i}_qkv"], 3, axis=-1)
+            q, k, v = (z.reshape(b, t, n, h//n).transpose(0, 2, 1, 3) for z in (q, k, v))
+            keys, values = cache._layers[i]
+            keys[:, :, start:end, :] = k
+            values[:, :, start:end, :] = v
+            scores = (q @ keys[:, :, :end, :].swapaxes(-1, -2)) * np.float32((h//n)**-0.5)
+            if mask is not None:
+                scores = np.where(mask, -np.inf, scores)
+            attended = (softmax(scores) @ values[:, :, :end, :]).transpose(0, 2, 1, 3).reshape(b, t, h)
+            x = x + attended @ w[f"{i}_attention_out"]
+            a = layer_norm(x, w[f"{i}_mlp_scale"], w[f"{i}_mlp_bias"])
+            x = x + gelu(a @ w[f"{i}_mlp_in"]) @ w[f"{i}_mlp_out"]
+        logits = layer_norm(x, w["final_scale"], w["final_bias"]) @ w["lm_head"]
+        cache._commit(end)
+        return logits

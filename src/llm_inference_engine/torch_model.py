@@ -5,6 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .model import ModelConfig, checked_weights, normalize_ids
+from .cache import KVCache
 
 
 class TorchDecoder(nn.Module):
@@ -54,3 +55,50 @@ class TorchDecoder(nn.Module):
     def next_token(self, ids):
         # item() waits for the device result; end-to-end latency includes the transfer.
         return int(self.forward([ids])[0, -1].argmax().item())
+
+    def new_cache(self, batch_size, capacity, *, max_bytes=None):
+        if self.token.dtype != torch.float32:
+            raise ValueError("KV cache currently supports float32 weights only")
+        return KVCache(self, batch_size, capacity,
+                       lambda shape: torch.empty(shape, device=self.token.device, dtype=torch.float32),
+                       max_bytes=max_bytes, device=self.token.device)
+
+    def prefill(self, token_ids, cache):
+        return self._cached_logits(token_ids, cache, prefill=True)
+
+    def decode(self, token_ids, cache):
+        return self._cached_logits(token_ids, cache, prefill=False)
+
+    @torch.inference_mode()
+    def _cached_logits(self, token_ids, cache, *, prefill):
+        if not isinstance(cache, KVCache) or self.token.dtype != torch.float32:
+            raise ValueError("expected a float32 KVCache")
+        validated = normalize_ids(token_ids, self.config)
+        start, end = cache._validate(self, validated.shape, prefill=prefill, device=self.token.device)
+        ids = torch.as_tensor(validated, device=self.token.device, dtype=torch.long)
+        b, t = ids.shape
+        h, n = self.config.hidden_size, self.config.heads
+        x = self.token[ids] + self.position[start:end]
+        mask = (torch.arange(end, device=x.device)[None, :] >
+                torch.arange(start, end, device=x.device)[:, None]) if prefill else None
+
+        def get(i, name):
+            return getattr(self, f"{i}_{name}")
+
+        for i in range(self.config.layers):
+            a = F.layer_norm(x, (h,), get(i, "attention_scale"), get(i, "attention_bias"), 1e-5)
+            q, k, v = (z.reshape(b, t, n, h//n).transpose(1, 2)
+                       for z in (a @ get(i, "qkv")).chunk(3, dim=-1))
+            keys, values = cache._layers[i]
+            keys[:, :, start:end, :] = k
+            values[:, :, start:end, :] = v
+            scores = (q @ keys[:, :, :end, :].transpose(-1, -2)) * ((h//n)**-0.5)
+            if mask is not None:
+                scores = scores.masked_fill(mask, float("-inf"))
+            attended = (scores.softmax(dim=-1) @ values[:, :, :end, :]).transpose(1, 2).reshape(b, t, h)
+            x = x + attended @ get(i, "attention_out")
+            a = F.layer_norm(x, (h,), get(i, "mlp_scale"), get(i, "mlp_bias"), 1e-5)
+            x = x + F.gelu(a @ get(i, "mlp_in"), approximate="tanh") @ get(i, "mlp_out")
+        logits = F.layer_norm(x, (h,), self.final_scale, self.final_bias, 1e-5) @ self.lm_head
+        cache._commit(end)
+        return logits
