@@ -186,3 +186,13 @@ and [engineering roadmap](docs/roadmap.md). See also [changelog](CHANGELOG.md).
 
 Current measurements use small-scale, untrained models and in-process logical or wall-clock arrivals. No tokenizer, pretrained checkpoint, distributed execution, quantization, fused GPU kernel, or production security layer is implemented. Parameter and KV payload bytes are not peak runtime memory.
 Hardware-specific measurements are not comparable without controlled workloads.
+
+## Benchmark visualization and demonstration
+
+![Measured benchmark chart](docs/benchmark-chart.svg)
+
+Source: [benchmarks/reference/kv-numpy.json](benchmarks/reference/kv-numpy.json). 96 prompt / 16 output tokens; synthetic CPU paired benchmark.
+
+[Watch the short demonstration / benchmark walkthrough](docs/demo.mp4). See [demonstration notes](docs/demo.md) for reproduction and scope.
+
+[Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
