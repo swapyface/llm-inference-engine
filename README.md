@@ -153,6 +153,10 @@ and experiment protocols below.
 
 ## Technical design
 
+![LLM inference engine — system overview](docs/architecture.svg)
+
+The single scheduler owner admits queued requests against context and KV budgets, prefills individually, and performs masked ragged decode. Contiguous and paged caches share model-specific semantics; the paged path gathers logical blocks, not a fused GPU kernel. JSON and streaming share the bounded service lifecycle.
+
 ```mermaid
 flowchart LR
     A[Synthetic token IDs] --> B[Token and position embeddings]

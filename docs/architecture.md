@@ -1,5 +1,9 @@
 # Baseline architecture and design decisions
 
+![System overview](architecture.svg)
+
+The single scheduler owner admits queued requests against context and KV budgets, prefills individually, and performs masked ragged decode. Contiguous and paged caches share model-specific semantics; the paged path gathers logical blocks, not a fused GPU kernel. JSON and streaming share the bounded service lifecycle.
+
 The model is a pre-normalized decoder: learned position and token embeddings,
 multi-head causal attention, residual projection, GELU feed-forward network,
 and final layer normalization and vocabulary projection. No learned biases
